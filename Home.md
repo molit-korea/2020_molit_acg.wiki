@@ -1112,6 +1112,40 @@ IFrame('https://public.tableau.com/views/COVID19_Subway_User_Analysis/Q4-1__2?:s
 ![](https://user-images.githubusercontent.com/38639197/105317934-3a251500-5c06-11eb-8468-a47b7f89ea4b.png)
 
 실제로 작년 대비 청소년 하차량이 여의나루역 기준 18%, 뚝섬유원지역 기준 97% 향상한 4월 11일-12일 주말, 젊은 층의 거리두기 문제를 지적하는 기사들이 나오기도 하였습니다. 한 기사에 따르면 한강공원 인근 따릉이 대여소에는 이렇게 자전거가 한 대도 남아있지 않았을 정도로 인파가 몰렸다고 합니다.
+
+<pre>
+<code>
+display(Image('img/teen_article1.png', unconfined=False))
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105318144-7789a280-5c06-11eb-959b-dfacf8f982c2.png)
+
+<pre>
+<code>
+display(Image('img/teen_article2.png', unconfined=False))
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105318147-78223900-5c06-11eb-9e93-ff91151bda0c.png)
+
+
+***
+
+**Q4-2. 주중 대비 주말 청소년의 지하철 이용량 증가가 시사하는바는 무엇일까?**
+
+한국청소년상담복지개발원의 설문조사에 따르면 50% 가량의 청소년이 ‘나와 주변사람들의 감염 위험성’과 ‘마스크, 손 씻기 등 개인위생 관리’를 거리두기로 인해 힘든 점으로 뽑은 반면 무려 72%의 청소년이 거리두기로 인하여 친구를 만나지 못하게 되는 것이 COVID19 확산으로 인해 힘든 점이라고 밝혔습니다. 길어지는 방학과 원격 수업을 비추어 보았을 때 이러한 설문 결과가 나왔을 것으로 예상됩니다.
+
+<pre>
+<code>
+</code>
+</pre>
+
+<pre>
+<code>
+</code>
+</pre>
+
 <pre>
 <code>
 </code>
