@@ -92,6 +92,1010 @@
 
 <pre>
 <code>
+import urllib.request
+import requests
+
+from csv import reader
+import numpy as np
+import pandas as pd
+from datetime import datetime
+import warnings; warnings.simplefilter('ignore')
+
+# 데이터 전처리 Step 5 Web scraping용
+from selenium import webdriver
+from webdriver_manager.chrome import ChromeDriverManager
+from selenium.common.exceptions import TimeoutException
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.common.by import By
+
+# 시각화 라이브러리 
+import seaborn as sns
+import matplotlib.pyplot as plt
+%matplotlib inline
+import matplotlib.font_manager as fm
+font_path = 'font/NanumBarunGothic.ttf'
+fontprop = fm.FontProperties(fname=font_path, size=18)
+from IPython.core.display import Image, display
+from IPython.display import IFrame, HTML
+
+from geopy.distance import geodesic
+</code>
+</pre>
+
+### 2. 함수 정의하기
+
+<pre>
+<code>
+def findStreetAddress(df):
+    """
+    Step 5에 사용: dataframe이 주어졌을 때 네이버 지도 서비스를 사용하여 각 정류장 명칭에 해당되는 도로명 주소를 찾기 
+    Input: dataframe
+    Output: dataframe (Input된 dataframe에 "Sel 검색명칭", "Sel 검색결과", "Sel 카테고리", "Sel 주소"가 추가됨)
+    """
+    driver = webdriver.Chrome(ChromeDriverManager().install())
+
+    query_list = [] # 검색 명칭을 저장 
+    title_list = [] # 제일 위에 나온 검색 결과의 타이틀을 저장
+    category_list = [] # 제일 위에 나온 검색 결과의 카테고리를 저장
+    address_list = [] # 제일 위에 나온 검색 결과의 주소를 저장 
+    for index, row in df.drop_duplicates(["정류장 명칭", "정류장 ID"]).iterrows():
+        split = row["정류장 명칭"].split("[") 
+        current_station = split[0].replace(" ","역 ") + split[1].replace("]", "")
+        query_list.append(current_station)
+
+        # https://m.map.naver.com/search2/search.nhn?query= 끝에 검색하고 싶은 장소를 정하면 해당 장소가 네이버 지도를 통해 검색이 됩니다.
+        driver.get('https://m.map.naver.com/search2/search.nhn?query='+current_station) # 웹페이지 열기  
+        timeout = 2
+        try:
+            element_present = EC.presence_of_element_located((By.ID, 'main'))
+            WebDriverWait(driver, timeout).until(element_present) # 페이지가 열릴 때까지 timeout (2초) 대기
+        except TimeoutException:
+            status = 1 
+
+        search_title_text = driver.find_elements_by_css_selector('.item_tit._title') # 클래스가 .item_tit._title인 element 찾기
+        try: 
+            search_title_text[0].find_element_by_tag_name('strong').get_attribute('innerHTML')
+        except IndexError: # 검색 결과가 없거나 홈페이지 로드에 에러가 있었을 경우
+            title_list.append("") # ""을 placeholder로서 추가
+        else: 
+            title_list.append(search_title_text[0].find_element_by_tag_name('strong').get_attribute('innerHTML'))
+
+        search_text_category = driver.find_elements_by_css_selector(".item_tit._title") # 클래스가 .item_tit._title인 element 찾기
+        try: 
+            search_text_category[0].find_element_by_tag_name('em').get_attribute('innerHTML')
+        except IndexError: # 검색 결과가 없거나 홈페이지 로드에 에러가 있었을 경우
+            category_list.append("") # ""을 placeholder로서 추가
+        else: 
+            category_list.append(search_text_category[0].find_element_by_tag_name('em').get_attribute('innerHTML'))
+
+        search_text_address = driver.find_elements_by_css_selector(".item_address._btnAddress") # 클래스가 .item_address._btnAddress인 element 찾기
+        try: 
+            search_text_address[0].get_attribute('innerHTML')
+        except IndexError: # 검색 결과가 없거나 홈페이지 로드에 에러가 있었을 경우
+            address_list.append("") # ""을 placeholder로서 추가
+        else: 
+            address_list.append(search_text_address[0].get_attribute('innerHTML').replace('<i class="btn_tgg_address">주소보기</i>                               ',''))
+
+    df["Sel 검색명칭"] = query_list
+    df["Sel 검색결과"] = title_list
+    df["Sel 카테고리"] = category_list
+    df["Sel 주소"] = address_list
+    return df
+</code>
+</pre>
+
+
+<pre>
+<code>
+def findCoord(df):
+    """
+    Step 6에 사용: dataframe이 주어졌을 때 Naver Map API를 사용하여 각 도로명 주소에 해당되는 위도, 경도 찾기  
+    Input: dataframe
+    Output: dataframe (Input된 dataframe에 "long", "lat"이 추가됨)
+    """
+    df['long'], df['lat'] = "", ""
+    for x in range(len(df)):
+        # naver map api에 request 보내기 
+        url = "https://naveropenapi.apigw.ntruss.com/map-geocode/v2/geocode?query=" + urllib.parse.quote(df['Sel 주소'][x])
+        request = urllib.request.Request(url)
+        request.add_header("X-NCP-APIGW-API-KEY-ID", client_id)
+        request.add_header("X-NCP-APIGW-API-KEY", client_secret)
+        response = urllib.request.urlopen(request)
+        
+        rescode = response.getcode()
+        if(rescode == 200):
+            response_body = response.read()
+            mydic = eval(response_body.decode('utf-8'))
+        else:
+            print("Error Code:" + rescode)
+            
+        dict_ = {"long":"x", "lat":"y"}
+        for key in dict_:            
+            try: 
+                df[key][x] = mydic['addresses'][0][dict_[key]]
+            except IndexError: # request의 response에 문제가 있는 경우
+                df[key][x] = 999999 # 999999를 placeholder로서 추가
+            else:
+                df[key][x] = mydic['addresses'][0][dict_[key]]   
+    return df
+</code>
+</pre>
+
+
+### [Step 1. Data Schema 제작: 링크](https://dbdiagram.io/d/5f3bb327cf48a141ff554703)
+
+
+<pre>
+<code>
+display(Image('img/schema.png', unconfined=False, width = 600))
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105306097-83259b00-5bff-11eb-8d20-5065764e4958.png)
+
+'한국교통안전공단 교통카드 데이터' 같은 경우 용량도 클 뿐만 아니라 각각 다른 역할을 하고 있는 여러 테이블이 연결되어있는 구조였기 때문에 제공된 정의서만으로 분석을 진행하기에는 불편함이 있었습니다. 그러한 불편함을 극복하고 테이블간의 손쉬운 관계 파악을 위해 제공된 정의서에 기반하여 간단한 Data Schema를 제작하였습니다. DM_STTNBY_USECNT_T (정류장별 이용량) 테이블을 주로 사용할 예정이었기에 DM_STTNBY_USECNT_T과 관련된 테이블들만 입력하였습니다.
+
+
+### Step 2. DM_STTNBY_USECNT_T (정류장별 이용량) 테이블 필터링
+
+DM_STTNBY_USECNT_T 테이블를 통해서 수도권뿐만 아니라 전국의 정류장별, 시간대별 승하차 인원을 확인할 수 있습니다.
+
+이번 분석에는 수도권에 집중을 한만큼 DD_AREA (지역코드) 테이블을 활용하여 시도 코드 11은 서울특별시, 28은 인천광역시, 41은 경기도라는 것을 확인하였습니다.
+
+<pre>
+<code>
+DD_AREA = pd.read_csv("data/card/CARD_0001/DD_AREA.dat", sep='|', header=None)
+DD_AREA.columns = ["지역 구분","시도 코드","시군구 코드","이용 지역 코드","시도 명","시군구 명","읍면동 명"]
+DD_AREA[DD_AREA["시도 명"].str.contains("서울|인천|경기")].drop_duplicates(["시도 코드", "시도 명"])
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105306822-af411c00-5bff-11eb-9364-3aeb641f08f0.png)
+
+DM_STTNBY_USECNT_T 테이블은 용량이 41.42GB로 Jupyter Notebook으로 한 번에 불러오기에는 애로 사항이 있어 한 줄씩 불러오면서 필터링을 진행했습니다. 19년 데이터와 20년 데이터를 나누어 저장했습니다.
+
+
+<pre>
+<code>
+card_filtered19, card_filtered20 = [], []
+columns = ['년도','년월','운행 일자','요일 구분','시간대','이용자 유형 코드','정산사 ID','정산 지역 코드',
+           '교통수단 구분 코드','정류장 ID','시도 코드','시군구 코드','이용 지역 코드','승차 인원','하차 인원'] # 정의서에 적혀있는 column 명칭
+with open('data/card/CARD_0002/DM_STTNBY_USECNT_T.dat', 'r') as read_obj:
+    csv_reader = reader(read_obj, delimiter = "|")
+    for row in csv_reader:
+        if row[12] != '9999999999': # 비정상적 이용 지역 코드는 card_filtered에 저장하지 않음
+            if row[8] == "T": # 교통수단 구분 코드가 지하철인 경우에만 card_filtered에 저장 
+                if row[10] in ['11', '28', '41']: # 시도 코드가 서울특별시, 경기도, 인천광역시인 경우에만 card_filtered에 저장
+                    if row[0] == '2019':
+                        card_filtered19.append(row)
+                    elif row[0] == '2020':   
+                        card_filtered20.append(row)
+                        
+card_filtered19 = pd.DataFrame(card_filtered19)
+card_filtered19.columns = columns 
+card_filtered20 = pd.DataFrame(card_filtered20)
+card_filtered20.columns = columns 
+</code>
+</pre>
+
+또한 추후 편의성과 효율성을 위해서 필요하지 않다고 생각되는 column들을 삭제 조치하였습니다.
+
+<pre>
+<code>
+for col in ["년월","요일 구분", "정산사 ID", "정산 지역 코드", "교통수단 구분 코드", "시군구 코드", "이용 지역 코드"]:
+    del card_filtered19[col], card_filtered20[col]
+card_filtered19.to_csv("data/additional/Card_CapitalArea_Subway_2019.csv", index = False, encoding="utf-8") 
+card_filtered20.to_csv("data/additional/Card_CapitalArea_Subway_2020.csv", index = False, encoding="utf-8") 
+</code>
+</pre>
+
+### Step 3. '날짜 인덱스' column 생성
+
+정류장별 이용자수는 요일에 영향을 받습니다. 예를 들어 같은 3월 2일이라고 하더라도 2019년 3월 2일은 토요일이었고 2020년 3월 2일은 월요일이었기 때문에 정류장별 이용자수 패턴이 다를 확률이 높습니다. 2020년과 2019년의 정확한 일대일비교를 위해선 날짜만 비교하는 것이 아니라 요일도 고려하여 비교를 해야합니다. 이 문제를 해결하기 위해서 '날짜 인덱스'라는 column을 추가하였습니다.
+
+'날짜 인덱스' column을 생성한 방식은 다음과 같습니다.
+
+* 월요일이 1이라는 기준하에 2019년 1월 1일은 화요일이었기에 2를 배정하였습니다. 하루가 지날수록 1 더 큰 숫자를 배정하였습니다. 예를 들어 2019년 1월 2일은 3, 1월 3일은 4... 이런 방식입니다. 본 데이터에는 없지만 2019년 12월 31일이 있었더라면 366을 배정받았을 것입니다.
+* 마찬가지로 월요일이 1이라는 기준하에 2020년 1월 1일은 수요일이었기에 3을 배정하였습니다. 1월 2일은 4, 1월 3일은 5... 등 같은 방식으로 배정했습니다.
+* 날짜가 아닌 이렇게 생성된 '날짜 인덱스' column을 기준으로 비교하였을 경우 날짜와 요일을 복합적으로 고려하여 2019년, 2020년의 동일 종류의 데이터를 비교할 수 있다는 장점이 있습니다.
+
+
+추가적으로 평일과 주말을 구분하는 '요일 구분' column도 생성하였습니다.
+
+### 1. 2019년, 2020년 날짜 인덱스 생성
+
+<pre>
+<code>
+for year in ['2019', '2020']: 
+    card_filtered = pd.read_csv("data/additional/Card_CapitalArea_Subway_"+year+".csv")
+    if year == '2019':
+        start_num = 1 # 2019년 1월 1일은 화요일이었기 때문에 start_num이 1입니다 
+    else: 
+        start_num = 2 # 2020년 1월 1일은 수요일이었기 때문에 start_num이 2입니다
+    date_index, weekend = [], []
+    dates = card_filtered["운행 일자"].unique()
+    for i in dates:
+        date_index.append(datetime.strptime(str(i), '%Y%m%d').timetuple().tm_yday+start_num) # 주어진 운행일자가 해당 년도의 몇 번째 날인지 구하고 start_num를 더합니다
+        if (date_index[-1]-1) % 7 <= 4:
+            weekend.append("평일")
+        else: 
+            weekend.append("주말")
+    card_filtered["날짜 인덱스"] = card_filtered["운행 일자"].replace(dates, date_index)
+    card_filtered["요일 구분"] = card_filtered["날짜 인덱스"].replace(date_index, weekend)
+    card_filtered.to_csv("data/additional/Card_CapitalArea_Subway_"+year+".csv", index = False, encoding="utf-8")
+</code>
+</pre>
+
+
+### 2. 2019년 데이터와 2020년 데이터 합치기
+
+기존의 데이터는 2019년과 2020년 데이터가 서로 다른 row로 구분이 되어있었습니다.불필요한 용량을 줄이기 위해서 시도 코드, 정류장 ID, 날짜 인덱스, 시간대, 이용자 유형 코드를 기준으로 하여 2019년 데이터와 2020년 데이터를 합쳤습니다. 이를 통해 같은 row에서 19년도 승차인원, 19년도 하차인원, 20년도 승차인원, 20년도 하차인원을 쉽게 확인, 비교할 수 있게 되었습니다.
+
+Card_CapitalArea_Subway_combined.csv로 저장하였으며 추후 Tableau에서 visualization을 생성할시 사용되는 파일입니다.
+
+
+<pre>
+<code>
+card_filtered19 = pd.read_csv("data/additional/Card_CapitalArea_Subway_2019.csv") 
+card_filtered20 = pd.read_csv("data/additional/Card_CapitalArea_Subway_2020.csv") 
+combined = pd.merge(card_filtered19, card_filtered20, how = 'inner',
+                    on = ["시도 코드","정류장 ID","날짜 인덱스","시간대","이용자 유형 코드"], suffixes=['_19','_20'])
+del combined["년도_19"], combined["년도_20"], combined["요일 구분_19"]
+combined.columns = ['운행 일자_19', '시간대', '이용자 유형 코드', '정류장 ID', '시도 코드', '승차 인원_19',
+       '하차 인원_19', '날짜 인덱스', '운행 일자_20', '승차 인원_20', '하차 인원_20', '요일 구분']
+combined.to_csv("data/additional/Card_CapitalArea_Subway_combined.csv", index = False, encoding="utf-8")
+combined.head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105307923-f0393080-5bff-11eb-9c62-f9b0010ee46b.png)
+
+### Step 4. DM_STTN_T (정류장) 테이블 필터링
+
+DM_STTNBY_USECNT_T 테이블에는 정류장 ID는 있지만 정류장 명칭을 알 수 없습니다. 정류장 명칭을 알기 위해서는 제공 받은 '한국교통안전공단 교통카드 데이터' 중 DM_STTN_T (정류장) 테이블을 사용해야합니다.
+
+Step 2해서 했던 필터링과 마찬가지로 수도권 지하철역만 필터링했습니다.
+
+
+<pre>
+<code>
+STTN = pd.read_csv("data/card/CARD_0001/DM_STTN_T.dat", sep='|', header=None)
+STTN.columns = ['운행 일자', '정산사 ID','정산 지역 코드','교통수단 구분 코드','정류장 ID',
+                '정류장 명칭','정류장 ARS번호', '시도 코드','시군구 코드','이용 지역 코드','노선 수'] 
+STTN = STTN[STTN["교통수단 구분 코드"] == "T"] # 지하철역만 선택 
+STTN = STTN[STTN["시도 코드"].isin(['11', '28', '41'])] # 수도권만 선택 
+STTN.head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105308361-0f37c280-5c00-11eb-8414-34fc3de013f6.png)
+
+또한 card_filtered19, card_filtered20에 있는 정류장만 필터링해 남겼습니다.
+
+<pre>
+<code>
+STTN_filtered = [] 
+for index, row in pd.concat([card_filtered19, card_filtered20]).drop_duplicates(["정류장 ID", "시도 코드"]).iterrows(): 
+    temp = STTN[STTN["정류장 ID"] == int(row["정류장 ID"])]
+    temp = temp[temp["시도 코드"] == int(row["시도 코드"])].reset_index(drop = True)
+    STTN_filtered.append(temp.iloc[0])
+STTN_filtered = pd.DataFrame(STTN_filtered).drop_duplicates(["정류장 ID", "시도 코드"])
+STTN_filtered.shape
+</code>
+</pre>
+
+698, 11)
+필터링 후 698개의 지하철역이 남았습니다. 이 698개의 역을 서울, 경기, 인천 지역별로 나누어 저장했습니다.
+
+<pre>
+<code>
+region_code_dict = {"Seoul":11, "Incheon":28, "Gyeonggi":41}
+for region in region_code_dict:
+    temp = STTN_filtered[STTN_filtered["시도 코드"] == region_code_dict[region]]
+    temp.to_csv('data/additional/sttn_index_'+region+'.csv', index = False, encoding = "utf-8")
+</code>
+</pre>
+
+
+### Step 5. 역이름 → 도로명 주소 (Selenium, Web Scraping)
+
+Step 5의 경우 데이터 처리 후 검토과정이 많이 필요했던 작업이었습니다. DM_STTN_T 테이블을 이용하여 각 정류장 ID에 대응되는 정류장 명칭을 찾을 수 있었으나 지도에 정류장을 표시하기 위해서는 위도, 경도가 필요했습니다. Naver Map이나 Kakao Map API를 사용하여 역이름을 검색하면 위도, 경도 정보를 받을 수 있을 것이라고 예상했지만, 도로명 주소를 정확히 입력했을시에만 위도, 경도를 제공해준다는 사실을 알게 되었습니다.
+
+이 문제를 해결하기 위해 역이름에서 위도, 경도를 찾는 1단계 방식이 아닌 (1) 역이름을 통해서 도로명 주소를 찾고 (2) 도로명 주소를 통해서 위도, 경도를 찾는 2단계 접근법을 사용하였습니다. 본 Step 5는 그 2단계 접근법의 첫 번째 단계이며 Selenium을 사용하여 네이버 지도 서비스의 Web Scraping을 진행하였습니다. findStreetAddress 함수의 코드는 Step 0에서 확인하실 수 있습니다.
+
+### 1. 인천 지하철역 도로명 주소 구하기
+
+<pre>
+<code>
+STTN_filtered_Incheon = pd.read_csv("data/additional/sttn_index_Incheon.csv")
+STTN_filtered_Incheon = findStreetAddress(STTN_filtered_Incheon)
+STTN_filtered_Incheon.to_csv("data/additional/sttn_index_Incheon_with_address.csv", index = False, encoding="utf-8")
+STTN_filtered_Incheon.head()
+</code>
+</pre>
+
+<pre>
+<code>
+[WDM] - Current google-chrome version is 85.0.4183
+[WDM] - Get LATEST driver version for 85.0.4183
+[WDM] - There is no [mac64] chromedriver for browser 85.0.4183 in cache
+[WDM] - Get LATEST driver version for 85.0.4183
+[WDM] - Trying to download new driver from http://chromedriver.storage.googleapis.com/85.0.4183.87/chromedriver_mac64.zip
+</code>
+</pre>
+
+<pre>
+<code>
+[WDM] - Driver has been saved in cache [/Users/junhwalee/.wdm/drivers/chromedriver/mac64/85.0.4183.87]
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105309633-59b93f00-5c00-11eb-9cef-a0871602f381.png)
+
+리퀘스트를 너무 많이 보냈거나 인터넷 환경에 따라 깨지는 경우가 간혹 발생하기도 합니다. 또한 잘못된 검색 결과가 나오는 경우도 있어 사람의 눈으로 검토하는 과정이 필요합니다. 검토 및 수정 후 sttn_index_Incheon_with_address_reviewed이라는 이름의 별도의 csv로 저장하였습니다.
+
+
+<pre>
+<code>
+STTN_filtered_Incheon = pd.read_csv("data/additional/sttn_index_Incheon_with_address_reviewed.csv")
+print(STTN_filtered_Incheon.shape)
+for col in ["정류장 명칭", "Sel 검색명칭","Sel 검색결과", "Sel 카테고리", "Sel 주소"]:
+    print(col + ": " + str(STTN_filtered_Incheon[col].nunique()))
+</code>
+</pre>
+
+(89, 15)
+정류장 명칭: 89
+Sel 검색명칭: 89
+Sel 검색결과: 89
+Sel 카테고리: 1
+Sel 주소: 81
+
+sttn_index_Incheon_with_address_reviewed를 확인하였을 때 89개의 row가 있었고 89개의 '정류장 명칭'이 있었습니다. 'Sel 검색명칭'도 89가지, 'Sel 검색결과'도 89가지가 있는 것을 보았을 때 Web Scraping과 검토를 통해서 데이터가 잘 정리된 것이라 볼 수 있습니다. 또한 'Sel 카테고리'도 '지하철, 전철'로 통일이 되었습니다.
+
+하지만 '정류장 명칭'은 89가지이지만 'Sel 주소'는 81개에 불과합니다. 그 이유를 알아봤습니다. 'Sel 주소'가 겹치는 데이터를 샘플로 몇 가지만 알아보면 다음과 같습니다.
+
+
+<pre>
+<code>
+STTN_filtered_Incheon[STTN_filtered_Incheon.duplicated("Sel 주소", keep = False)].sort_values("Sel 주소").head(6)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105310434-88371a00-5c00-11eb-8570-63c4b7a9e128.png)
+
+위에서 볼 수 있듯이 역은 겹치지만 호선이 겹치지 않아 다른 정류장으로 구분되어진 사례들입니다. 이와 같이 호선에 상관없이 각 역마다 하나의 주소를 가지는 것이 옳습니다.
+
+하지만 호선이 다르다는 이유로 같은 역임에도 다른 주소가 배정된 케이스가 있을 수도 있습니다. 이를 확인하고 해결하기 위해 아래와 같은 코드를 통해 'Sel 역명'이라는 column을 새로 생성해 호선에 상관없이 같은 역이라면 같은 주소를 배정했습니다.
+
+
+<pre>
+<code>
+sttn_without_line = []
+for index, row in STTN_filtered_Incheon.iterrows():
+    sttn_without_line.append(row["Sel 검색결과"].split(" ")[0])
+STTN_filtered_Incheon["Sel 역명"] = sttn_without_line
+STTN_filtered_Incheon.head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105311147-b61c5e80-5c00-11eb-87b5-7a2fc3cd4cd2.png)
+
+<pre>
+<code>
+for index, row in STTN_filtered_Incheon.iterrows():
+    temp = STTN_filtered_Incheon.drop_duplicates(["Sel 역명"])
+    temp = temp[temp["Sel 역명"] == row["Sel 역명"]]
+    STTN_filtered_Incheon.loc[index,"Sel 주소"] = temp.iloc[0]["Sel 주소"]
+STTN_filtered_Incheon.to_csv("data/additional/sttn_index_Incheon_with_address_reviewed.csv", index = False, encoding="utf-8")
+</code>
+</pre>
+
+<pre>
+<code>
+STTN_filtered_Incheon["Sel 역명"].nunique() == STTN_filtered_Incheon["Sel 주소"].nunique() # 'Sel 주소'의 갯수와 'Sel 역명'의 개수가 일치 확인
+</code>
+</pre>
+
+True
+
+
+### 2. 경기 지하철역 도로명 주소 구하기
+
+<pre>
+<code>
+STTN_filtered_Gyeonggi = pd.read_csv('data/additional/sttn_index_Gyeonggi.csv')
+STTN_filtered_Gyeonggi = findStreetAddress(STTN_filtered_Gyeonggi)
+STTN_filtered_Gyeonggi.to_csv("data/additional/sttn_index_Gyeonggi_with_address.csv", index = False, encoding="utf-8")
+STTN_filtered_Gyeonggi.head()
+</code>
+</pre>
+
+<pre>
+<code>
+[WDM] - Current google-chrome version is 84.0.4147
+[WDM] - Get LATEST driver version for 84.0.4147
+[WDM] - Driver [/Users/junhwalee/.wdm/drivers/chromedriver/mac64/84.0.4147.30/chromedriver] found in cache
+</code>
+</pre>
+
+![](8639197/105312004-e95eed80-5c00-11eb-823b-e412256a15ee.png)
+
+리퀘스트를 너무 많이 보냈거나 인터넷 환경에 따라 깨지는 경우가 간혹 발생하기도 합니다. 또한 잘못된 검색 결과가 나오는 경우도 있어 사람의 눈으로 검토하는 과정이 필요합니다. 검토 및 수정 후 sttn_index_Gyeonggi_with_address_reviewed이라는 이름의 별도의 csv로 저장하였습니다.
+
+
+<pre>
+<code>
+STTN_filtered_Gyeonggi = pd.read_csv("data/additional/sttn_index_Gyeonggi_with_address_reviewed.csv")
+print(STTN_filtered_Gyeonggi.shape)
+for col in ["정류장 명칭", "Sel 검색명칭","Sel 검색결과", "Sel 카테고리", "Sel 주소"]:
+    print(col + ": " + str(STTN_filtered_Gyeonggi[col].nunique()))
+</code>
+</pre>
+
+(229, 15)
+정류장 명칭: 228
+Sel 검색명칭: 228
+Sel 검색결과: 228
+Sel 카테고리: 1
+Sel 주소: 218
+
+
+sttn_index_Gyeonggi_with_address_reviewed를 확인하였을 때 229개의 row가 있습니다. 'Sel 카테고리'도 '지하철, 전철' 하나로 통일이 되었습니다. 하지만 '정류장 명칭', 'Sel 검색명칭', 'Sel 검색결과'는 하나가 부족한 228개입니다.
+
+
+<pre>
+<code>
+STTN_filtered_Gyeonggi[STTN_filtered_Gyeonggi.duplicated(["정류장 명칭", "Sel 검색명칭", "Sel 검색결과"], keep = False)]
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105313113-2d51f280-5c01-11eb-9ca6-e2e5f61a527b.png)
+
+그 이유는 위에서 볼 수 있듯이 지축역에 배정된 정류장 ID가 309, 1949 총 두 가지이기 때문입니다. 데이터상 그러한 모습을 보일뿐 현대 코드 구성상 문제가 되지는 않습니다.
+
+또 다른 문제는 '정류장 명칭'은 229가지이지만 'Sel 주소'는 218가지에 불과하다는겁니다. 그 이유를 알아봤습니다. 'Sel 주소'가 겹치는 데이터를 샘플로 몇 가지만 알아보면 다음과 같습니다.
+
+<pre>
+<code>
+STTN_filtered_Gyeonggi[STTN_filtered_Gyeonggi.duplicated("Sel 주소", keep = False)].sort_values("Sel 주소").head(6)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105313612-4ce91b00-5c01-11eb-87ea-3a0d255b8ea3.png)
+
+인천 데이터와 마찬가지로 역은 겹치지만 호선이 겹치지 않아 다른 정류장으로 구분되어진 사례들입니다. 이와 같이 호선에 상관없이 각 역마다 하나의 주소를 가지는 것이 옳습니다.
+
+하지만 호선이 다르다는 이유로 같은 역임에도 다른 주소가 배정된 케이스가 있을 수도 있습니다. 이를 확인하고 해결하기 위해 아래와 같은 코드를 통해 'Sel 역명'이라는 column을 새로 생성해 호선에 상관없이 같은 역이라면 같은 주소를 배정했습니다.
+
+
+
+<pre>
+<code>
+sttn_without_line = []
+for index, row in STTN_filtered_Gyeonggi.iterrows():
+    sttn_without_line.append(row["Sel 검색결과"].split(" ")[0])
+STTN_filtered_Gyeonggi["Sel 역명"] = sttn_without_line
+STTN_filtered_Gyeonggi.head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105314180-6db17080-5c01-11eb-9784-f01be02a5f99.png)
+
+<pre>
+<code>
+for index, row in STTN_filtered_Gyeonggi.iterrows():
+    temp = STTN_filtered_Gyeonggi.drop_duplicates(["Sel 역명"])
+    temp = temp[temp["Sel 역명"] == row["Sel 역명"]]
+    STTN_filtered_Gyeonggi.loc[index,"Sel 주소"] = temp.iloc[0]["Sel 주소"]
+STTN_filtered_Gyeonggi.to_csv("data/additional/sttn_index_Gyeonggi_with_address_reviewed.csv", index = False)
+</code>
+</pre>
+
+<pre>
+<code>
+STTN_filtered_Gyeonggi["Sel 역명"].nunique() == STTN_filtered_Gyeonggi["Sel 주소"].nunique() # 'Sel 주소'의 갯수와 'Sel 역명'의 개수가 일치 확인
+</code>
+</pre>
+
+True
+
+### 3. 서울 지하철역 도로명 주소 구하기
+
+
+<pre>
+<code>
+STTN_filtered_Seoul = pd.read_csv('data/additional/sttn_index_Seoul.csv')
+STTN_filtered_Seoul = findStreetAddress(STTN_filtered_Seoul)
+STTN_filtered_Seoul.to_csv("data/additional/sttn_index_Seoul_with_address.csv", index = False, encoding="utf-8")
+STTN_filtered_Seoul.head()
+</code>
+</pre>
+
+<pre>
+<code>
+[WDM] - Current google-chrome version is 84.0.4147
+[WDM] - Get LATEST driver version for 84.0.4147
+[WDM] - Driver [/Users/junhwalee/.wdm/drivers/chromedriver/mac64/84.0.4147.30/chromedriver] found in cache
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105314718-95a0d400-5c01-11eb-9538-25f92b3f7ee0.png)
+
+리퀘스트를 너무 많이 보냈거나 인터넷 환경에 따라 깨지는 경우가 간혹 발생하기도 합니다. 또한 잘못된 검색 결과가 나오는 경우도 있어 사람의 눈으로 검토하는 과정이 필요합니다. 검토 및 수정 후 sttn_index_Seoul_with_address_reviewed이라는 이름의 별도의 csv로 저장하였습니다.
+
+<pre>
+<code>
+STTN_filtered_Seoul = pd.read_csv("data/additional/sttn_index_Seoul_with_address_reviewed.csv")
+print(STTN_filtered_Seoul.shape)
+for col in ["정류장 명칭", "Sel 검색명칭","Sel 검색결과", "Sel 카테고리", "Sel 주소"]:
+    print(col + ": " + str(STTN_filtered_Seoul[col].nunique()))
+</code>
+</pre>
+
+(380, 15)
+정류장 명칭: 379
+Sel 검색명칭: 379
+Sel 검색결과: 379
+Sel 카테고리: 1
+Sel 주소: 299
+
+
+sttn_index_Seoul_with_address_reviewed를 확인하였을 때 380개의 row가 있습니다. 'Sel 카테고리'도 '지하철, 전철' 하나로 통일이 되었습니다. 하지만 '정류장 명칭', 'Sel 검색명칭', 'Sel 검색결과'는 하나가 부족한 379개입니다.
+
+
+<pre>
+<code>
+STTN_filtered_Seoul[STTN_filtered_Seoul.duplicated(["정류장 명칭", "Sel 검색명칭", "Sel 검색결과"], keep = False)]
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105314817-bc5f0a80-5c01-11eb-8df5-a1627cfec58f.png)
+
+그 이유는 위에서 볼 수 있듯이 서울역에 배정된 정류장 ID가 150, 1001 총 두 가지이기 때문입니다. 데이터상 그러한 모습을 보일뿐 현대 코드 구성상 문제가 되지는 않습니다.
+
+또 다른 문제는 '정류장 명칭'은 379가지이지만 'Sel 주소'는 299가지에 불과하다는겁니다. 그 이유를 알아봤습니다. 'Sel 주소'가 겹치는 데이터 몇 가지를 샘플로 알아보면 다음과 같습니다.
+
+<pre>
+<code>
+STTN_filtered_Seoul[STTN_filtered_Seoul.duplicated("Sel 주소", keep = False)].sort_values("Sel 주소").head(6)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105315034-165fd000-5c02-11eb-9d03-dd9f57222a7e.png)
+
+위에서 볼 수 있듯이 역은 겹치지만 호선이 겹치지 않아 다른 정류장으로 구분되어진 사례들입니다. 이와 같이 호선에 상관없이 각 역마다 하나의 주소를 가지는 것이 옳습니다.
+
+하지만 호선이 다르다는 이유로 같은 역임에도 다른 주소가 배정된 케이스가 있을 수도 있습니다. 이를 확인하고 해결하기 위해 아래와 같은 코드를 통해 'Sel 역명'이라는 column을 새로 생성해 호선에 상관없이 같은 역이라면 같은 주소를 배정했습니다
+
+
+<pre>
+<code>
+sttn_without_line = []
+for index, row in STTN_filtered_Seoul.iterrows():
+    sttn_without_line.append(row["Sel 검색결과"].split(" ")[0])
+STTN_filtered_Seoul["Sel 역명"] = sttn_without_line
+STTN_filtered_Seoul.head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105315126-3becd980-5c02-11eb-95c9-84009fd724bf.png)
+
+
+<pre>
+<code>
+for index, row in STTN_filtered_Seoul.iterrows():
+    temp = STTN_filtered_Seoul.drop_duplicates(["Sel 역명"])
+    temp = temp[temp["Sel 역명"] == row["Sel 역명"]]
+    STTN_filtered_Seoul.loc[index,"Sel 주소"] = temp.iloc[0]["Sel 주소"]
+STTN_filtered_Seoul.to_csv("data/additional/sttn_index_Seoul_with_address_reviewed.csv", index = False)</code>
+</pre>
+
+<pre>
+<code>
+STTN_filtered_Seoul["Sel 역명"].nunique() == STTN_filtered_Seoul["Sel 주소"].nunique() # 'Sel 주소'의 갯수와 'Sel 역명'의 개수가 일치 확인
+</code>
+</pre>
+
+True
+
+
+### Step 6. 도로명 주소 → 위도, 경도 (Naver Map API)
+
+Step 5에서 각 정류장에 해당하는 도로명 주소를 찾았으므로, 2단계 접근법의 두 번째 단계로 Naver Map Api를 통해 위도, 경도를 찾는 과정을 거쳤습니다. 앞에서와 마찬가지로 인천, 경기, 서울을 나누어서 진행하였습니다. 사용한 findCoord 함수에 대한 정보는 Step 0에서 확인하시길 바랍니다. 또한 Naver Map Api를 위해 사용된 client_id와 client_secret은 개인정보로서 본 게시물에는 비공개 처리하였습니다. Naver Cloud Platform 회원가입 후 client_id와 client_secret을 변경한 뒤 사용하시길 바랍니다
+
+
+
+<pre>
+<code>
+client_id, client_secret = "[개인정보 생략]", "[개인정보 생략]"
+for region in ["Incheon", "Gyeonggi", "Seoul"]:
+    STTN_filtered = pd.read_csv("data/additional/sttn_index_"+region+"_with_address_reviewed.csv")
+    STTN_filtered = findCoord(STTN_filtered)
+    STTN_filtered.to_csv("data/additional/sttn_index_"+region+"_with_address_coord.csv", index = False, encoding="utf-8")
+</code>
+</pre>
+
+위에서 저장한 파일들을 눈으로 검토한 뒤 각각 sttn_index_Incheon_with_address_coord_reviewed, sttn_index_Gyeonggi_with_address_coord_reviewed, sttn_index_Seoul_with_address_coord_reviewed로 저장합니다.
+
+서울, 경기, 인천 지하철역 데이터를 합친 뒤 필요없는 column 삭제 후 수도권 지하철역 데이터를 sttn_index_full_with_address_coord.csv로 저장합니다. 이는 추후 Tableau에서 visualization을 생성할시 사용되는 파일입니다.
+
+
+<pre>
+<code>
+STTN_combined = pd.concat([pd.read_csv("data/additional/sttn_index_Seoul_with_address_coord_reviewed.csv"),
+                           pd.read_csv("data/additional/sttn_index_Gyeonggi_with_address_coord_reviewed.csv"),
+                           pd.read_csv("data/additional/sttn_index_Incheon_with_address_coord_reviewed.csv")])
+for col in ['운행 일자', '정산사 ID', '정산 지역 코드', '교통수단 구분 코드','정류장 명칭', '정류장 ARS번호',
+            '시군구 코드', '이용 지역 코드', '노선 수', 'Sel 검색명칭', 'Sel 검색결과', 'Sel 카테고리', 'Sel 주소']:
+    del STTN_combined[col]
+STTN_combined.to_csv("data/additional/sttn_index_full_with_address_coord.csv",
+                 index = False, encoding ="utf-8")
+STTN_combined.head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105315383-8cfccd80-5c02-11eb-8eaa-970783145f26.png)
+
+
+***
+
+## 분석
+
+***
+
+### 1. COVID19가 지하철 이용량에 미친 영향
+
+***
+COVID19의 확산이 지하철 이용량 영향에 미친 영향을 시각화하기 위해 하차인원 비율, 즉 “2020년 일자별 하차인원 수” / “2019년 일자별 하차인원 수”를 계산하였습니다. 단순히 2020년 일자별 하차인원 수의 변화만 살펴볼 경우 계절적 변동(Seasonality)과 COVID19의 영향을 분리시켜 분석할 수 없다는 한계가 있습니다. 그 한계를 극복하고 계절적 변동을 최대한 배제하여 COVID19로 인한 지하철 이용량 증가 및 감소치를 한 눈에 쉽게 확인하기 위해 19년 대비 20년의 하차인원 비율을 사용하였습니다.
+
+<pre>
+<code>
+display(Image('img/measure.png', unconfined = False))
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105315499-c2092000-5c02-11eb-926c-e1d31a8eae31.png)
+
+이 값이 100%보다 큰 경우, 해당 일자에 2020년 지하철 이용자 수가 2019년 지하철 이용자 수보다 많았다는 것을 뜻합니다. 이와 반대로 이 값이 100%보다 작은 경우, 해당 일자에 2020년 지하철 이용자 수가 COVID19 등의 영향으로 2019년보다 적었다는 것을 뜻합니다.
+
+**Q1-1. COVID19는 지하철 이용량에 어떤 영향을 주었을까?**
+
+<pre>
+<code>
+IFrame('https://public.tableau.com/views/COVID19_Subway_User_Analysis/Q1-1_?:showVizHome=no&:embed=true', width = 850, height = 576)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105315675-04caf800-5c03-11eb-918c-bdfc89b8bd46.png)
+
+날짜별로 위에 설명한 하차 인원 비율을 살펴보았습니다. 19년 날짜와 20년 날짜가 매칭이 안되는 이유는 데이터 전처리 Step 3에서 생성한 "날짜 인덱스"를 이용하였기 때문입니다. 그렇게 한 이유는 데이터 전처리 과정 Step 3에서 살펴보실 수 있습니다.
+
+2020년 일자별 하차인원 수와 2019년 일자별 하차인원 수가 비슷했다면 파란색 점선을 따르는 양상을 보일 것입니다. 예를 들어 전국민이 COVID19에 큰 영향을 받지 않았다고 생각되는 1월 초, 중순에는 파란색 점선을 따르는 모습을 보여주며 이는 19년과 20년 하차 인원 수가 비슷한 것을 나타냅니다.
+
+하지만 그 이후 그래프에선 규모가 큰 비율 차이가 발생했습니다. 큰 증감을 보인 날짜들이 2019년 설 연휴 (2월 4일 - 2월 6일)과 2020년 설 연휴 (1월 24일 - 1월 27일)인 것을 고려하였을 때 1월 말, 2월 초의 급격한 감소와 증가는 COVID19가 아니라 설날 연휴로 인한 수도권 지하철 이용객 수의 증감으로 인한 변화라는 것을 확인할 수 있었습니다. 분석 오류를 최소화하기 위해 앞으로의 분석에서는 2019년 기준 2월 7일, 2020년 기준 2월 6일 이후 데이터에 집중하기로 하였습니다.
+
+그 기간의 이용량 증감폭을 살펴본 결과, 2019년에 비해 2020년에는 이용객이 눈에 띄게 감소하였다는 사실을 확인할 수 있었습니다. 특히 2월 초에는 약 10% 가량의 차이를 보이다가, 3월에 들어서는 주말 동안에는 거의 60% 전후로 이용객 수가 감소하였다는 사실을 확인할 수 있었습니다.
+
+
+***
+
+**Q1-2. COVID19에 대응하는 정부 정책은 지하철 이용량에 영향을 주었을까?**
+
+COVID19에 대응하는 정부 정책은 지하철 이용량에 유의미한 영향을 준 것으로 나타났습니다. 분석을 위해 앞서 준비한 데이터에 더해, DS4C팀 COVID-19 데이터 중 Policy에 기록된 정부 정책 타임라인을 참조하였습니다.
+
+<pre>
+<code>
+policy = pd.read_csv("data/covid/COVID_19 현황/policy.csv")
+relevant_policy = policy[policy['start_date'] >= '2020-02-07']
+relevant_policy[relevant_policy["gov_policy"].str.contains("Social Distancing")]
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105315906-69865280-5c03-11eb-8556-2ceb523437b4.png)
+
+특히 지하철 이용량을 감소에 가장 크게 일조한 정책은 정부가 2020년 2월 29일에 발표한 “사회적 거리두기 3단계 캠페인 (Social Distancing Campaign - Strong)”였습니다. 이전부터 COVID19 확진자 속출으로 촉발된 시민들의 불안감으로 인해 지하철 사용량은 꾸준히 감소해왔으나, 위에 제작한 그래프와 비교하며 살펴보았을 때 사회적 거리두기 3단계 캠페인을 시행한 2월 29일 이후부터는 이용량이 평일에는 **2019년 대비 60%대, 주말에는 40%대**로 꾸준히 유지되는 것을 확인할 수 있었습니다.
+
+***
+
+**Q1-3. 각 지하철 역들의 이용량은 어떻게 변화하였을까?**
+
+같은 수도권역이라고 하지만 지하철역마다 위치, 역할이 다름에 따라 COVID19의 영향이 역마다 다를 수 있습니다. 각 지하철역의 하차 비율을 시각화함으로서 그 차이를 살펴보았습니다.
+
+<pre>
+<code>
+IFrame('https://public.tableau.com/views/COVID19_Subway_User_Analysis/Q1-3_?:showVizHome=no&:embed=true', width = 850, height = 576)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105316135-d1d53400-5c03-11eb-8114-ecad07c8a4f8.png)
+
+위 시각화에서 각 점은 지하철역을 상징하며 점의 크기는 2020년 해당 역에서 하차 인원수를 나타냅니다. 점의 색깔이 파란색에 가까울수록 19년 대비 20년 하차인원이 적은 것, 빨간색에 가까울수록 19년 대비 20년 하차 인원이 많은 것을 나타냅니다. 작년과 이용량이 비슷하다면 회색 계열을 보이도록 설정하였습니다.
+
+2월 초 중순에는 회색 점들이 많은 반면 시간이 지날수록 전반적으로 대부분의 지하철역들이 푸른 계열을 보입니다. 이는 COVID19 확산과 사회적 거리두기 캠페인을 통해 대부분 역에서의 이용량이 감소했음을 보입니다. COVID19 확산이 사람들간의 접촉으로 일어나는 것을 고려하였을 때 이는 긍정적인 변화입니다.
+
+하지만 이용량이 비슷한 회색 역들도 적지 않게 보이고, 또한 간혹 빨간색을 보이는 역, 즉 19년보다 이용량이 늘어난 역들도 확인할 수 있습니다. 3월 말부터 자주 주말에 빨간색을 보이는 여의나루역과 뚝섬유원지역에 대해서는 Q4에서 구체적으로 다루도록 하겠습니다.
+
+
+***
+
+### 2. 이용유형별 세분화를 통한 패턴 분석
+
+
+***
+
+**Q2-1. 각 유형별 지하철 이용자들은 “사회적 거리두기 캠페인"에 얼만큼 영향을 받았을까?**
+
+대회에서 제공한 일자별 정책 시행표를 참고하여, 정부 정책이 지하철 이용률에 미친 영향을 분석하였습니다. 그리고 또 지하철 교통카드 이용 데이터가 이용자별 유형으로 분류되어 있다는 점을 활용해, 각 정책이 각 유형에 미친 영향을 분석하였습니다.
+
+
+<pre>
+<code>
+policy[policy["policy_id"].isin([4, 29, 34, 35, 36, 37, 38])]
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105316338-119c1b80-5c04-11eb-99a1-72529cfb27f3.png)
+
+
+<pre>
+<code>
+# 지하쳘 이용자 유형 
+user_type = pd.read_csv('data/card/CARD_0001/DW_USER_TYPE.dat', sep='|', header=None)
+user_type.columns = ["이용자 유형 코드", "이용자 유형"]
+user_type.head(10)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105316449-309aad80-5c04-11eb-8fac-56731d0ce64b.png)
+
+
+<pre>
+<code>
+IFrame('https://public.tableau.com/views/COVID19_Subway_User_Analysis/Q2-1_?:showVizHome=no&:embed=true', width = 850, height = 576)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105316520-51630300-5c04-11eb-9545-55880b08c4ca.png)
+
+정책 표와 유형별 그래프를 참고하여, 다음과 같은 결론을 도출할 수 있었습니다.
+
+**전체**: 불규칙적으로 감소하던 비율이 2월 29일 “사회적 거리두기 캠페인 3단계" 시행 이후 규칙적으로 변동하기 시작했습니다. 해당 기간 동안의 이용객들은 필수적인 이동을 위해 지하철을 이용한 것으로 판단됩니다. 대부분 평일에 비해 주말에 지하철 사용을 자제한 것으로 보아, 불필요한 외출의 빈도가 줄어든 것으로 판단됩니다.
+
+**외국인**: COVID19 확산, 그리고 전염병 경보 4단계 (2월 23일 발령) 에 따른 여행 제한으로 인해 10%대 이하로 감소하였습니다. 그 이후로도 이용객 비율은 오랫동안 회복되지 않았습니다.
+
+**어린이, 청소년**: 유치원, 초중고등학교 개학 연기 (3월 2일 발령)로 인해 이용객 수가 현저히 줄었습니다.
+
+
+***
+
+**Q2-2. 경로/청소년 이용객의 증감율은 어떤 특성을 가지고 있을까?**
+
+<pre>
+<code>
+IFrame('https://public.tableau.com/views/COVID19_Subway_User_Analysis/Q2-2_?:showVizHome=no&:embed=true', width = 850, height = 576)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105316637-81aaa180-5c04-11eb-987e-a91322f98eaf.png)
+
+위에서 발견한 특성 이외에, 경로 및 청소년 이용객 증감률에서 다음과 같은 특이점을 발견할 수 있었습니다.
+
+(1) “경로우대 교통카드"를 사용하는 이용자 수의 감소세가 “일반 교통카드"를 사용하는 이용자 수의 감소세에 비해 큰 차이가 없었다는 점입니다.
+
+위 그래프의 파란색 곡선은 “일반 교통카드" 이용자, 그리고 분홍색 곡선은 “경로우대 교통카드” 유형의 이용 증감율 나타냅니다. 그래프에서 보이다시피, “사회적 거리두기 캠페인”이 시행된 이후로 두 곡선은 평일에는 약 10%, 주말에는 그 이하의 차이를 보이고 있습니다.
+
+캠페인 시행 이후로도 전체 이용자 수가 줄어들긴 했지만, “경로우대 교통카드"의 발급 대상인 65세 이상 인구의 지하철 이용량은 “일반 교통카드"를 사용하는 인구의 지하철 이용량에 비해 큰 차이를 보이지 않았습니다. “일반 교통카드”를 사용하는 인구는 경제활동을 위해 대중교통 이용이 불가피한 집단이 대부분입니다. 이를 감안하였을 때, 65세 이상 인구의 이용패턴이 이 집단의 이용패턴과 비슷하다는 것은 흥미로운 발견이었습니다.
+
+(2) 두 번째 발견은 청소년의 경우 다른 이용자 유형과 달리 주말의 하차 비율이 주중보다 많은 경우가 있었다는 것입니다.
+
+주말 하차 인원 비율의 감소세를 통해 각 이용자 유형이 COVID19 에 대해 어떤 인식을 가지고 있는지를 파악할 수 있습니다. 일반적으로 평일의 교통 이용이 출, 퇴근 등의 필수적인 이동인 반면 주말의 교통 이용은 비교적 개인 목적 그리고 선택에 의한 이동이 많습니다.
+
+전반적으로 보았을 때 청소년을 제외한 모든 이용자 유형에서 하차 인원 비율이 평일에는 일정 수준으로 유지되는 것을 볼 수 있습니다. 그리고 주말에는 평일 대비 하차 인원 비율이 하락하는 V자 모양을 보입니다. 주중에는 불가피한 이동을 해야하기 때문에 작년 대비 50%~60% 지하철 이용량을 보이는 반면 **어느 정도의 선택권이 주어진 주말에는 작년 대비 불필요한 이동을 최대한 줄이려는 노력을 하고 있는 것입니다.**
+
+하지만 노란색 곡선에서 볼 수 있듯이 청소년은 작년 대비 지하철 이용량이 크게 줄어 20%, 30%대를 유지하고 있긴 하지만 주말에 오히려 주중보다 이용량이 많은, 뒤집어진 V모양을 보여준다는 것은 흥미롭습니다. 특히 4월 주말에 이런 현상이 도드라졌습니다. 이런 현상이 발생한 원인을 Q4에서 더 깊게 분석해보았습니다.
+
+
+***
+
+### 3. 경로 (65세 이상 인구)의 지하철 이용유형 패턴 분석
+
+***
+
+**Q3-1. COVID19가 연령층 별로 미치는 영향은 어떤 차이가 있을까?**
+
+앞에서 언급한 첫 번째 특이점에 대한 분석을 진행하기 위해, 전염병 발발 시 노령인구의 이동 패턴과 COVID19로 인한 피해의 연관성을 찾았습니다. 분석을 위해 중앙방역대책본부의 연령별 확진자 수와 치명율 데이터를 참조하였습니다.
+
+<pre>
+<code>
+x = ['0~9세','10~19세','20~29세','30~39세','40~49세','50~59세','60~69세','70~79세', '80세 이상']
+x_pos = [i for i, _ in enumerate(x)]
+y = [0, 0,0, 0.08, 0.16, 0.46, 1.48, 6.81, 21.23]
+df = pd.DataFrame({"구분": x, "%": y})
+
+plt.figure(figsize = (30, 10))
+splot = sns.barplot(x = "구분", y = "%", data = df)
+for p in splot.patches:
+    splot.annotate(format(p.get_height(), '.1f'), 
+                   (p.get_x() + p.get_width()/2., p.get_height()), 
+                   xytext = (0, 9), 
+                   fontsize = 20,
+                   fontproperties=fontprop,
+                   textcoords = 'offset points',
+                   ha = 'center', va = 'center')
+plt.title("연령별 치명률 (8월 28일 00시 기준)", fontproperties=fontprop, fontsize = 45)
+plt.xlabel("구분", size=14, fontproperties=fontprop)
+plt.xticks(x_pos, x, fontproperties=fontprop)
+plt.ylabel("치명률 (%)", size=14, fontproperties=fontprop)
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105316903-de0dc100-5c04-11eb-88cb-b021a9bb3b2a.png)
+
+<pre>
+<code>
+x = ['0~9세','10~19세','20~29세','30~39세','40~49세','50~59세','60~69세','70~79세', '80세 이상']
+x_pos = [i for i, _ in enumerate(x)]
+y = [406, 1104, 4202, 2401, 2580, 3481, 2773, 1381, 749]
+df = pd.DataFrame({"구분": x, "%": y})
+
+plt.figure(figsize = (30, 10))
+splot = sns.barplot(x = "구분",y = "%",data = df)
+for p in splot.patches:
+    splot.annotate(format(p.get_height(), '.1f'), 
+                   (p.get_x() + p.get_width()/2., p.get_height()), 
+                   xytext = (0, 9), 
+                   fontsize = 20,
+                   fontproperties=fontprop,
+                   textcoords = 'offset points',
+                   ha = 'center', va = 'center')
+plt.title("확진자 연령별 현황 (8월 28일 00시 기준)", fontproperties=fontprop, fontsize = 45)
+plt.xlabel("구분", size=14, fontproperties=fontprop)
+plt.xticks(x_pos, x, fontproperties=fontprop)
+plt.ylabel("확진자 수", size=14, fontproperties=fontprop)
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105316972-fa116280-5c04-11eb-83ef-c966813cda38.png)
+
+위 그래프에서 볼 수 있다시피, 전염병에 의한 피해를 줄이기 위해서는 치명률이 높은 60대 이상 인구의 감염을 최대한으로 방지하는 것이 중요합니다. 중앙방역대책본부의 분석에 따르면, 8월 28일 00시 기준 연령대별 확진자 비율에선 20대가 22.03%로 가장 높으나, 전염병의 치명률은 고연령대일수록 증가하는 추세를 보입니다. 따라서 성공적인 “사회적 거리두기 캠페인”은 60대 인구의 이동과 다른 연령층 인구간 접촉 빈도를 줄여, 60대 이상 인구의 발병률을 감소시킬 수 있어야 합니다.
+
+그러나 Q2-2에서 확인했듯이 65세 이상 인구의 지하철 이용량은 다른 특수 이용유형(청소년, 어린이 등)에 비해 큰 변동폭을 보이지 않았습니다. COVID19에 가장 취약한 노년층이 청년 및 중장년층("일반" 교통카드 이용자)과 비슷한 패턴을 보인 것입니다. 사회적 거리두기 캠페인에도 불구하고 65세 이상 인구의 이용객 수가 대폭 줄지 않았다는 점은 정부 정책의 효과가 제한적이었다는 점을 시사합니다.
+
+비록 전체 이용객 수가 감소하였다고 하더라도, 60대 이상 인구의 지하철 이용객 비율이 더 큰 폭으로 떨어지지 않는다면, 국민 건강을 지키기 위해 시행되는 “사회적 거리두기 캠페인"의 효과 역시 제한적일 수밖에 없습니다. 왜 이러한 현상을 보이는지 더 심층적으로 살펴보았습니다.
+
+***
+
+**Q3-2. “경로우대 교통카드"를 사용하는 65세 이상 인구는 어떤 사회 활동에 참여할까?**
+
+데이터 분석을 통해, “사회적 거리두기 캠페인"에도 불구하고 65세 이상 인구의 지하철 이용량은 전년 대비 18-64세 인구의 지하철 이용량에 비해 크게 줄어들지 않았다는 점을 확인하였습니다. 캠페인 시행 및 COVID19의 위험에도 불구하고 지하철을 이용하는, 혹은 이용할 수 밖에 없는 65세 이상 인구가 어떤 사회 활동에 참여하는지 확인해보았습니다.
+
+<pre>
+<code>
+x = ['직장', '노인정, 경로당', '복지관, 노인교실','자원봉사 활동기관이나 모임', '취미활동모임', 
+ '종교단체모임', '시민단체, 사회단체','기타', '직장이나 특별한 모임이 없음']
+x_pos = [i for i, _ in enumerate(x)]
+y = [16.9, 33.9, 14.8, 2.1, 14.0, 20.8, 1.3, 0.4, 33.8]
+df = pd.DataFrame({"구분": x, "%": y})
+
+plt.figure(figsize = (30, 10))
+splot = sns.barplot(x = "구분", y = "%", data = df)
+for p in splot.patches:
+    splot.annotate(format(p.get_height(), '.1f'), 
+                   (p.get_x() + p.get_width()/2., p.get_height()), 
+                   xytext = (0, 9), 
+                   fontsize = 20,
+                   fontproperties=fontprop,
+                   textcoords = 'offset points',
+                   ha = 'center', va = 'center')
+plt.title("서울시 노인 사회활동 참가 통계", fontproperties=fontprop, fontsize = 45)
+plt.xlabel("구분", size=14, fontproperties=fontprop)
+plt.xticks(x_pos, x, fontproperties=fontprop)
+plt.ylabel("%", size=14, fontproperties=fontprop)
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105317105-2b8a2e00-5c05-11eb-94ca-b2d25d20185d.png)
+
+서울특별시가 2017년 공개한 “서울시 노인 사회활동 참가 통계” 에 따르면, 약 서울시에 거주하는 65세 이상 인구 중 약 33.8%가 “직장이나 특별한 모임이 없음”이라 응답했습니다. 그에 반해 16.9%가 “직장”을 자신의 사회 활동 중 하나라고 응답하였습니다.
+
+그 외로는 “노인정/경로당”이 33.9%, “종교단체모임”이 20%로 나타났습니다. 중복 응답이 가능하다는 점을 고려하면, 서울에 거주하는 65세 이상 인구 중 33.8%을 제외한 66.2% 가량이 사회활동에 참여한다는 점을 확인할 수 있습니다. 경기도, 인천 등의 수도권 지역도 서울의 통계와 비교하였을 때 크게 벗어나지 않은 분포를 보일 것으로 가정하였습니다.
+
+***
+
+**Q3-3. 왜 65세 이상 인구의 지하철 이용량이 크게 줄지 않았을까?**
+
+
+<pre>
+<code>
+IFrame('https://public.tableau.com/views/COVID19_Subway_User_Analysis/Q3-3_65-?:showVizHome=no&:embed=true', width = 850, height = 576)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105317291-62f8da80-5c05-11eb-8fd0-526113f40ed2.png)
+
+앞서 언급했듯이 사회적 거리두기 시행 이후 65세 이상 인구의 지하철 사용량 변화를 살펴보았을 때, 일반 이용객과 경로 이용객에 미친 COVID19로 인한 영향이 서로 유사한 패턴으로 나타난다는 것을 확인할 수 있었습니다. 65세 이상 인구가 COVID19의 취약계층임에도 불구하고 이런 결과가 나온 것입니다.
+
+그렇다면 특정 역에서 특별히 노령 인구의 이동 패턴과 일반 인구의 이동 패턴 사이에 큰 차이가 있을까요? 이를 확인하기 위해 인천/경기/서울 지역의 역별 일반 및 경로 이용객의 증감 비율을 시각화해보았습니다.
+
+
+<pre>
+<code>
+# Tableau에서 시각화하기 위한 추가 데이터 필터 (일반과 경로만)
+combined = pd.read_csv('data/additional/Card_CapitalArea_Subway_combined.csv')
+general = combined[combined["이용자 유형 코드"] == 1]
+old = combined[combined["이용자 유형 코드"] == 4]
+combined = pd.merge(general, old, 
+                    how = 'inner',
+                    on = ["시도 코드","정류장 ID","날짜 인덱스","시간대"],
+                    suffixes=['_일반','_경로'])
+combined = combined[["시간대", "정류장 ID", "시도 코드", "하차 인원_19_일반", "하차 인원_20_일반", "하차 인원_19_경로", "하차 인원_20_경로",  "요일 구분_경로"]]
+combined.to_csv("data/additional/Card_CapitalArea_Subway_General_Old.csv", index = False)
+</code>
+</pre>
+
+<pre>
+<code>
+IFrame('https://public.tableau.com/shared/XS9DCCDYG?:display_count=y&:showVizHome=no&:embed=true', width = 850, height = 576)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105317496-9cc9e100-5c05-11eb-89fa-2cfbc6847243.png)
+
+저희는 경로 인구의 지하철 이용 비율이 적게 감소한 이유를 찾기 위해, 감소비율이 비교적 적은 역들을 필터링하여 그 이유를 살펴보기로 했습니다. 먼저 지도 상으로 패턴을 찾기 위해, ( “2020년 일자별 하차인원 수” / “2019년 일자별 하차인원 수” )가 70% 이상인 역을 분류하여 시각화하였습니다.
+
+2019년 4월 30일과 2020년 4월 28일을 비교한 위 그래프에서 볼 수 있다시피, 일반 이용객과 경로 이용객의 감소비율은 각각 한 가지 공통점과 차이점을 가지고 있습니다.
+
+첫 번째는, 수도권 중심부 (서울 지역)의 지하철역 이용률의 패턴은 일반이든 경로든 비슷한 패턴을 보입니다. 지도 상에서도 볼 수 있다시피, 중심부의 색 차이는 몇몇 예외를 제외하고는 거의 유사하다는 것을 알 수 있습니다.
+
+두 번째는, 경로 이용객들은 수도권 외곽지역에서 지하철 이용 감소율이 더 낮다는 점입니다. 위 시각화 자료에서 볼 수 있다시피, 중심부에 비해선 외곽 지역에서 더 많은 점들을 확인할 수 있었습니다. 따라서 수도권 내에서도 중심부냐 아니냐에 따라 경로 이용객들의 증감률이 차이를 보인다는 사실을 확인할 수 있었습니다. 이를 검증하기 위해 일반 이용객 감소율과 경로 이용객 감소율을 비교하여 회귀 분석을 진행하였습니다.
+
+<pre>
+<code>
+IFrame('https://public.tableau.com/views/COVID19_Subway_User_Analysis/Q3-3__2?:showVizHome=no&:embed=true', width = 850, height = 576)
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105317598-b9661900-5c05-11eb-96fc-159aea09e10d.png)
+
+위 그래프는 각 역별 일반 아용객 하차 인원 증감율과 경로 이용객 하차 인원 증감율을 나타낸 것입니다 (경기도 지축역의 경우 outlier라 판단되어 제외하였습니다). 흰색 점선은 각 시도별 역들을 사용해 선형 회귀선을 그린 것입니다. 회귀선에 커서를 올려놓으시면 기울기와 P-value를 확인하실 수 있습니다. 수도권 모두 회귀선 기울기의 P-value가 매우 작은 것을 확인할 수 있었고, 서울, 경기권 지하철역의 경우 경로 이용객 하차 인원의 20/19년 비율이 일반 이용객 하차 인원의 비율보다 낮아, 회귀선이 낮은 기울기를 그리고 있는 것을 확인할 수 있었습니다.
+
+그에 반해 인천권 지하철역의 경우 서울 경기 지역에 비해 기울기가 1에 가깝게 (약 0.88) 나타난다는 것을 확인할 수 있었습니다. 따라서 인천 지역의 경로 이용객이 다른 지역의 경로 이용객보다 일반 이용객의 이용 패턴과 유사하게 움직인다는 점을 확인할 수 있었습니다. COVID19에도 불구하고 인천 지역의 경로 이용객들은 서울, 경기 지역에 비해 지하철을 비교적 꾸준히 사용한 것입니다.
+
+다른 지역의 노령인구에 비해 인천 지역의 노령인구의 지하철 사용률이 덜 감소했다는 점은, 사회적 거리두기 캠페인에도 불구하고 치명률이 높은 노인 인구의 이동 제한이 해당 지역에서 잘 이루어지지 못했다는 점입니다.
+
+
+***
+
+### 4. 청소년 (13-18세 이상 인구)의 지하철 이용유형 패턴 분석
+
+***
+
+노령인구와는 달리, 청소년 지하철 이용객은 개학 연기령 발령 이후 급격한 지하철 이용률 감소세를 보였습니다. 하지만 1-2개월 후 부터는 차츰 이용률이 증가하더니, 특히 주말에 급격한 증가세를 보였습니다.
+
+**Q4-1. 청소년이 이용하는 역이 주중과 주말 어떻게 다를까?**
+
+<pre>
+<code>
+</code>
+</pre>
+
+<pre>
+<code>
+</code>
+</pre>
+
+<pre>
+<code>
+</code>
+</pre>
+
+<pre>
+<code>
 </code>
 </pre>
 
