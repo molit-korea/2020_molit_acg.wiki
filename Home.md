@@ -1219,3 +1219,4 @@ avg_min_dist
 
 ***
 
+본 저작물의 저작권은 Apache License v2.0을 따릅니다
